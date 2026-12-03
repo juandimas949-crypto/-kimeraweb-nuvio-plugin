@@ -1,0 +1,14 @@
+{
+  "id": "kimeraweb",
+  "name": "Kimera Web",
+  "description": "Indexador de películas, series y anime en español latino",
+  "version": "1.0.0",
+  "author": "Tu Nombre",
+  "supportedTypes": ["movie", "tv"],
+  "filename": "providers/kimeraweb.js",
+  "enabled": true,
+  "logo": "https://kimeraweb.com/favicon.ico",
+  "contentLanguage": ["es"],
+  "formats": ["m3u8"],
+  "supportsExternalPlayer": true
+}
