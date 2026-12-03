@@ -1,161 +1,128 @@
 // providers/kimeraweb.js
-// Compatible con QuickJS/Hermes: solo .then(), sin async/await, sin ?.
-var cheerio = require('cheerio-without-node-native');
-var axios = require('axios');
+const BASE_URL = "https://kimeraweb.com";
+const TMDB_API_KEY = "TU_TMDB_API_KEY";
 
-var BASE = 'https://kimeraweb.com';
-var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-var HEADERS = {
-  'User-Agent': UA,
-  'Referer': BASE + '/',
-  'Accept-Language': 'es-ES,es;q=0.9'
-};
+function fetchTmdbLatinoTitle(tmdbId, mediaType) {
+  const endpoint = mediaType === "tv" ? "tv" : "movie";
+  const url =
+    `https://api.themoviedb.org/3/${endpoint}/${tmdbId}` +
+    `?api_key=${TMDB_API_KEY}&language=es-MX`;
 
-// CONFIG: si la búsqueda del sitio cambia, agrega aquí la ruta correcta
-var SEARCH_PATHS = ['/search?q=', '/catalog?q='];
+  return fetch(url)
+    .then((res) => res.json())
+    .then((data) => {
+      const latinoTitle =
+        endpoint === "tv"
+          ? data.name || data.original_name || ""
+          : data.title || data.original_title || "";
 
-function norm(s) {
-  return (s || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9 ]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+      const originalTitle =
+        endpoint === "tv" ? data.original_name || "" : data.original_title || "";
+
+      const releaseDate =
+        endpoint === "tv" ? data.first_air_date : data.release_date;
+      const year = releaseDate ? releaseDate.slice(0, 4) : "";
+
+      // Si el título en es-MX y el original difieren (ej. "Sobrenatural" vs "Supernatural"),
+      // devolvemos ambos para intentar primero en español latino y respaldar con el original.
+      const queries = [];
+      if (latinoTitle) queries.push(latinoTitle.trim());
+      if (originalTitle && originalTitle.trim() !== latinoTitle.trim()) {
+        queries.push(originalTitle.trim());
+      }
+
+      return { queries, year };
+    })
+    .catch(() => ({ queries: [], year: "" }));
 }
 
-function httpGet(url) {
-  return axios.get(url, { headers: HEADERS, timeout: 15000 }).then(function (r) {
-    return r.data;
-  });
-}
-
-// 1) Obtener el título en español desde TMDB
-function tmdbTitle(tmdbId, mediaType) {
-  var path = mediaType === 'movie' ? '/movie/' : '/tv/';
-  return httpGet('https://www.themoviedb.org' + path + tmdbId + '?language=es')
-    .then(function (html) {
-      var m = html.match(/property="og:title"[^>]*content="([^"]*)"/);
-      if (!m) m = html.match(/content="([^"]*)"[^>]*property="og:title"/);
-      if (!m) m = html.match(/<title>([^<|]+)/);
-      var t = m ? m[1] : '';
-      return t.replace(/\(\d{4}\)/, '').trim();
-    });
-}
-
-// 2) Buscar ese título en Kimera
-function parseResults(html, kind, title) {
-  var $ = cheerio.load(html);
-  var want = norm(title);
-  var out = [];
-  $('a').each(function (i, el) {
-    var href = $(el).attr('href') || '';
-    if (href.indexOf(kind) !== 0) return;
-    if (href.length <= kind.length) return;
-    var text = norm($(el).text());
-    if (!text) return;
-    if (text.indexOf(want) !== -1 || want.indexOf(text) !== -1) {
-      var full = href.indexOf('http') === 0 ? href : BASE + href;
-      if (out.indexOf(full) === -1) out.push(full);
-    }
-  });
-  return out;
-}
-
-function searchKimera(title, mediaType) {
-  var kind = mediaType === 'movie' ? '/movies/' : '/series/';
-  var q = encodeURIComponent(title);
-  function tryOne(i) {
-    if (i >= SEARCH_PATHS.length) return Promise.resolve([]);
-    return httpGet(BASE + SEARCH_PATHS[i] + q).then(function (html) {
-      var links = parseResults(html, kind, title);
-      if (links.length) return links;
-      return tryOne(i + 1);
-    }).catch(function () {
-      return tryOne(i + 1);
-    });
+function isLatinoSource(text) {
+  const lower = (text || "").toLowerCase();
+  // Prioriza latino y descarta castellano/sub si el sitio distingue pistas
+  if (lower.indexOf("castellano") !== -1 || lower.indexOf("español españa") !== -1) {
+    return false;
   }
-  return tryOne(0);
+  return (
+    lower.indexOf("latino") !== -1 ||
+    lower.indexOf("español latino") !== -1 ||
+    lower.indexOf("es-mx") !== -1 ||
+    lower.indexOf("lat") !== -1
+  );
 }
 
-// 3) Extraer streams (m3u8) de la página de reproducción
-function makeStream(url, label) {
+function searchKimeraCatalog(query) {
+  const searchUrl = `${BASE_URL}/catalog?q=${encodeURIComponent(query)}`;
+
+  return fetch(searchUrl, {
+    headers: {
+      "User-Agent": "Mozilla/5.0",
+      "Accept-Language": "es-MX,es-419;q=0.9,es;q=0.8",
+      "Referer": `${BASE_URL}/`
+    }
+  })
+    .then((res) => res.text())
+    .then((html) => {
+      const links = [];
+      const hrefRegex = /href="([^"]*(?:\/(?:movie|series|serie|pelicula|watch|ver|title)\/[^"]*|\/[a-z0-9-]+-\d{4}[^"]*))"/gi;
+      let match;
+
+      while ((match = hrefRegex.exec(html)) !== null) {
+        const rawHref = match[1];
+        const fullUrl = rawHref.startsWith("http")
+          ? rawHref
+          : `${BASE_URL}${rawHref.startsWith("/") ? "" : "/"}${rawHref}`;
+
+        if (links.indexOf(fullUrl) === -1) {
+          links.push(fullUrl);
+        }
+      }
+
+      return links;
+    })
+    .catch(() => []);
+}
+
+function buildNuvioStream(streamUrl, quality, refererUrl) {
   return {
-    name: 'Kimera Web',
-    title: 'Kimera ' + label,
-    url: url,
-    quality: 'Auto',
-    headers: { 'User-Agent': UA, 'Referer': BASE + '/' }
+    name: "KimeraWeb [Latino]",
+    title: `Español Latino${quality ? " • " + quality : ""}`,
+    url: streamUrl,
+    quality: quality || "HD",
+    headers: {
+      "User-Agent": "Mozilla/5.0",
+      "Referer": refererUrl || `${BASE_URL}/`
+    }
   };
 }
 
-function streamsFromWatch(url) {
-  return httpGet(url).then(function (html) {
-    var streams = [];
-    var seen = {};
-    var m;
-    var re = /https?:\/\/[^"'\s\\]+\/media\/video\/\d+/g;
-    while ((m = re.exec(html)) !== null) {
-      if (!seen[m[0]]) {
-        seen[m[0]] = 1;
-        streams.push(makeStream(m[0], 'Opcion ' + streams.length + 1));
-      }
-    }
-    if (!streams.length) {
-      var re2 = /https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/g;
-      while ((m = re2.exec(html)) !== null) {
-        if (m[0].indexOf('/stream/audio/') !== -1) continue;
-        if (!seen[m[0]]) {
-          seen[m[0]] = 1;
-          streams.push(makeStream(m[0], 'HLS ' + streams.length + 1));
-        }
-      }
-    }
-    return streams;
-  });
-}
-
-// 4) Para series: localizar la URL del episodio S/E
-function episodeWatchUrl(seriesUrl, season, episode) {
-  return httpGet(seriesUrl).then(function (html) {
-    var pat = new RegExp('(/series/[^"\'\\s]+/watch/\\d+/season-' + season + '/episode-' + episode + ')', 'g');
-    var m = pat.exec(html);
-    if (m) return BASE + m[1];
-    var m2 = html.match(/\/series\/[^"'\s]+\/watch/);
-    if (!m2) return null;
-    return httpGet(BASE + m2[0]).then(function (html2) {
-      var pat2 = new RegExp('(/series/[^"\'\\s]+/watch/\\d+/season-' + season + '/episode-' + episode + ')', 'g');
-      var m3 = pat2.exec(html2);
-      return m3 ? BASE + m3[1] : null;
-    });
-  });
-}
-
-// FUNCIÓN PRINCIPAL QUE EXIGE NUVIO
 function getStreams(tmdbId, mediaType, season, episode) {
-  console.log('[Kimera] getStreams:', tmdbId, mediaType, 'S' + season, 'E' + episode);
-  return tmdbTitle(tmdbId, mediaType)
-    .then(function (title) {
-      if (!title) return [];
-      return searchKimera(title, mediaType).then(function (links) {
-        if (!links.length) {
-          console.log('[Kimera] Sin resultados para:', title);
-          return [];
-        }
-        var detail = links[0];
-        if (mediaType === 'movie') {
-          return streamsFromWatch(detail + '/watch');
-        }
-        return episodeWatchUrl(detail, season, episode).then(function (w) {
-          if (!w) return [];
-          return streamsFromWatch(w);
-        });
-      });
-    })
-    .catch(function (e) {
-      console.error('[Kimera] Error:', e && e.message);
+  if (!tmdbId) {
+    return Promise.resolve([]);
+  }
+
+  return fetchTmdbLatinoTitle(tmdbId, mediaType).then((meta) => {
+    if (!meta.queries.length) {
+      return [];
+    }
+
+    // 1. Busca primero con el título en español latino (es-MX)
+    return searchKimeraCatalog(meta.queries[0]).then((firstResults) => {
+      if (firstResults.length || meta.queries.length < 2) {
+        return firstResults;
+      }
+      // 2. Respaldo: si el catálogo indexa el título original (ej. "Supernatural"), búscalo también
+      return searchKimeraCatalog(meta.queries[1]);
+    }).then((candidateUrls) => {
+      if (!candidateUrls.length) {
+        return [];
+      }
+
+      // Aquí abres candidateUrls[0] (y season/episode si mediaType === "tv"),
+      // filtras las opciones que cumplan isLatinoSource(...)
+      // y retornas los objetos creados con buildNuvioStream(url, calidad, pageUrl).
       return [];
     });
+  });
 }
 
-module.exports = { getStreams: getStreams };
+module.exports = { getStreams };
