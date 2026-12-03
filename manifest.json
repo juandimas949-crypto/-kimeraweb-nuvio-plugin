@@ -1,14 +1,19 @@
 {
-  "id": "kimeraweb",
-  "name": "Kimera Web",
-  "description": "Indexador de películas, series y anime en español latino",
+  "name": "Kimera Repo",
   "version": "1.0.0",
-  "author": "Tu Nombre",
-  "supportedTypes": ["movie", "tv"],
-  "filename": "providers/kimeraweb.js",
-  "enabled": true,
-  "logo": "https://kimeraweb.com/favicon.ico",
-  "contentLanguage": ["es"],
-  "formats": ["m3u8"],
-  "supportsExternalPlayer": true
+  "scrapers": [
+    {
+      "id": "kimeraweb",
+      "name": "Kimera Web",
+      "description": "Películas, series y anime en español latino desde kimeraweb.com",
+      "version": "1.0.0",
+      "author": "Tu Nombre",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "providers/kimeraweb.js",
+      "enabled": true,
+      "formats": ["m3u8"],
+      "logo": "https://www.google.com/s2/favicons?domain=kimeraweb.com&sz=128",
+      "contentLanguage": ["es"]
+    }
+  ]
 }
