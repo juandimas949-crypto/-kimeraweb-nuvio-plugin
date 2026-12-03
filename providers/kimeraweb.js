@@ -2,7 +2,14 @@
 const BASE_URL = "https://kimeraweb.com";
 const TMDB_API_KEY = "TU_TMDB_API_KEY";
 
-function fetchTmdbLatinoTitle(tmdbId, mediaType) {
+const HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+  "Accept-Language": "es-MX,es-419;q=0.9,es;q=0.8",
+  "Referer": `${BASE_URL}/`
+};
+
+function fetchTmdbTitles(tmdbId, mediaType) {
   const endpoint = mediaType === "tv" ? "tv" : "movie";
   const url =
     `https://api.themoviedb.org/3/${endpoint}/${tmdbId}` +
@@ -19,80 +26,131 @@ function fetchTmdbLatinoTitle(tmdbId, mediaType) {
       const originalTitle =
         endpoint === "tv" ? data.original_name || "" : data.original_title || "";
 
-      const releaseDate =
-        endpoint === "tv" ? data.first_air_date : data.release_date;
-      const year = releaseDate ? releaseDate.slice(0, 4) : "";
-
-      // Si el título en es-MX y el original difieren (ej. "Sobrenatural" vs "Supernatural"),
-      // devolvemos ambos para intentar primero en español latino y respaldar con el original.
       const queries = [];
       if (latinoTitle) queries.push(latinoTitle.trim());
       if (originalTitle && originalTitle.trim() !== latinoTitle.trim()) {
         queries.push(originalTitle.trim());
       }
-
-      return { queries, year };
-    })
-    .catch(() => ({ queries: [], year: "" }));
-}
-
-function isLatinoSource(text) {
-  const lower = (text || "").toLowerCase();
-  // Prioriza latino y descarta castellano/sub si el sitio distingue pistas
-  if (lower.indexOf("castellano") !== -1 || lower.indexOf("español españa") !== -1) {
-    return false;
-  }
-  return (
-    lower.indexOf("latino") !== -1 ||
-    lower.indexOf("español latino") !== -1 ||
-    lower.indexOf("es-mx") !== -1 ||
-    lower.indexOf("lat") !== -1
-  );
-}
-
-function searchKimeraCatalog(query) {
-  const searchUrl = `${BASE_URL}/catalog?q=${encodeURIComponent(query)}`;
-
-  return fetch(searchUrl, {
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Accept-Language": "es-MX,es-419;q=0.9,es;q=0.8",
-      "Referer": `${BASE_URL}/`
-    }
-  })
-    .then((res) => res.text())
-    .then((html) => {
-      const links = [];
-      const hrefRegex = /href="([^"]*(?:\/(?:movie|series|serie|pelicula|watch|ver|title)\/[^"]*|\/[a-z0-9-]+-\d{4}[^"]*))"/gi;
-      let match;
-
-      while ((match = hrefRegex.exec(html)) !== null) {
-        const rawHref = match[1];
-        const fullUrl = rawHref.startsWith("http")
-          ? rawHref
-          : `${BASE_URL}${rawHref.startsWith("/") ? "" : "/"}${rawHref}`;
-
-        if (links.indexOf(fullUrl) === -1) {
-          links.push(fullUrl);
-        }
-      }
-
-      return links;
+      return queries;
     })
     .catch(() => []);
 }
 
-function buildNuvioStream(streamUrl, quality, refererUrl) {
-  return {
-    name: "KimeraWeb [Latino]",
-    title: `Español Latino${quality ? " • " + quality : ""}`,
-    url: streamUrl,
-    quality: quality || "HD",
-    headers: {
-      "User-Agent": "Mozilla/5.0",
-      "Referer": refererUrl || `${BASE_URL}/`
-    }
-  };
+function searchCatalog(query, mediaType) {
+  const searchUrl = `${BASE_URL}/catalog?q=${encodeURIComponent(query)}`;
+  const section = mediaType === "tv" ? "series" : "movies";
+
+  return fetch(searchUrl, { headers: HEADERS })
+    .then((res) => res.text())
+    .then((html) => {
+      // Captura rutas como /series/supernatural-1611 o /movies/<slug>-<id>
+      const regex = new RegExp(
+        `href="((?:https?:\\/\\/kimeraweb\\.com)?\\/(?:series|movies|movie|peliculas)\\/[a-z0-9-]+-\\d+)"`,
+        "gi"
+      );
+      const matches = [];
+      let m;
+
+      while ((m = regex.exec(html)) !== null) {
+        const fullUrl = m[1].startsWith("http") ? m[1] : `${BASE_URL}${m[1]}`;
+        if (matches.indexOf(fullUrl) === -1) {
+          matches.push(fullUrl);
+        }
+      }
+
+      // Prioriza coincidencia con /series/ si es TV
+      const preferred = matches.filter((u) => u.indexOf(`/${section}/`) !== -1);
+      return preferred.length ? preferred : matches;
+    })
+    .catch(() => []);
+}
+
+function resolveWatchPageUrl(titleUrl, mediaType, season, episode) {
+  return fetch(titleUrl, { headers: HEADERS })
+    .then((res) => res.text())
+    .then((html) => {
+      if (mediaType === "tv") {
+        // Busca el enlace exacto /watch/<watchId>/season-<season>/episode-<episode>
+        const epRegex = new RegExp(
+          `href="((?:https?:\\/\\/kimeraweb\\.com)?\\/[^"]*\\/watch\\/\\d+\\/season-${season}\\/episode-${episode}[^"]*)"`,
+          "i"
+        );
+        const epMatch = epRegex.exec(html);
+        if (epMatch) {
+          return epMatch[1].startsWith("http")
+            ? epMatch[1]
+            : `${BASE_URL}${epMatch[1]}`;
+        }
+
+        // Respaldo: extrae cualquier watchId de la ficha y construye la ruta
+        const watchIdMatch = /\/watch\/(\d+)\/season-\d+\/episode-\d+/i.exec(html);
+        if (watchIdMatch) {
+          const baseClean = titleUrl.replace(/\/$/, "");
+          return `${baseClean}/watch/${watchIdMatch[1]}/season-${season}/episode-${episode}`;
+        }
+        return null;
+      }
+
+      // Para películas: busca enlace /watch/<watchId>
+      const movieWatchMatch = /href="((?:https?:\/\/kimeraweb\.com)?\/[^"]*\/watch\/\d+[^"]*)"/i.exec(html);
+      if (movieWatchMatch) {
+        return movieWatchMatch[1].startsWith("http")
+          ? movieWatchMatch[1]
+          : `${BASE_URL}${movieWatchMatch[1]}`;
+      }
+      return titleUrl;
+    })
+    .catch(() => null);
+}
+
+function extractStreamsFromWatchPage(watchUrl) {
+  return fetch(watchUrl, { headers: HEADERS })
+    .then((res) => res.text())
+    .then((html) => {
+      const streams = [];
+
+      // 1. Busca enlaces directos .m3u8 o .mp4 embebidos en el HTML o scripts inline
+      const directRegex = /(https?:\/\/[^"'\\\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?)/gi;
+      let directMatch;
+      while ((directMatch = directRegex.exec(html)) !== null) {
+        streams.push({
+          name: "KimeraWeb [Latino]",
+          title: "Español Latino • Directo",
+          url: directMatch[1],
+          quality: "HD",
+          headers: {
+            "User-Agent": HEADERS["User-Agent"],
+            "Referer": watchUrl
+          }
+        });
+      }
+
+      // 2. Busca iframes del reproductor (ej. embed / player)
+      const iframeRegex = /<iframe[^>]+src=["']([^"']+)["']/gi;
+      let iframeMatch;
+      while ((iframeMatch = iframeRegex.exec(html)) !== null) {
+        const src = iframeMatch[1].startsWith("//")
+          ? `https:${iframeMatch[1]}`
+          : iframeMatch[1];
+
+        // Descarta scripts de analítica o publicidad comunes
+        if (src.indexOf("google") === -1 && src.indexOf("facebook") === -1) {
+          streams.push({
+            name: "KimeraWeb [Latino]",
+            title: "Español Latino • Reproductor",
+            url: src,
+            quality: "HD",
+            headers: {
+              "User-Agent": HEADERS["User-Agent"],
+              "Referer": watchUrl
+            }
+          });
+        }
+      }
+
+      return streams;
+    })
+    .catch(() => []);
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
@@ -100,28 +158,30 @@ function getStreams(tmdbId, mediaType, season, episode) {
     return Promise.resolve([]);
   }
 
-  return fetchTmdbLatinoTitle(tmdbId, mediaType).then((meta) => {
-    if (!meta.queries.length) {
+  return fetchTmdbTitles(tmdbId, mediaType).then((queries) => {
+    if (!queries.length) {
       return [];
     }
 
-    // 1. Busca primero con el título en español latino (es-MX)
-    return searchKimeraCatalog(meta.queries[0]).then((firstResults) => {
-      if (firstResults.length || meta.queries.length < 2) {
-        return firstResults;
-      }
-      // 2. Respaldo: si el catálogo indexa el título original (ej. "Supernatural"), búscalo también
-      return searchKimeraCatalog(meta.queries[1]);
-    }).then((candidateUrls) => {
-      if (!candidateUrls.length) {
-        return [];
-      }
-
-      // Aquí abres candidateUrls[0] (y season/episode si mediaType === "tv"),
-      // filtras las opciones que cumplan isLatinoSource(...)
-      // y retornas los objetos creados con buildNuvioStream(url, calidad, pageUrl).
-      return [];
-    });
+    return searchCatalog(queries[0], mediaType)
+      .then((urls) => {
+        if (urls.length || queries.length < 2) {
+          return urls;
+        }
+        return searchCatalog(queries[1], mediaType);
+      })
+      .then((candidateUrls) => {
+        if (!candidateUrls.length) {
+          return [];
+        }
+        return resolveWatchPageUrl(candidateUrls[0], mediaType, season, episode);
+      })
+      .then((watchUrl) => {
+        if (!watchUrl) {
+          return [];
+        }
+        return extractStreamsFromWatchPage(watchUrl);
+      });
   });
 }
 
